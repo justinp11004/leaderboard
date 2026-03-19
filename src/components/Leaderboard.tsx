@@ -1,12 +1,15 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import type { LeaderboardResponse, PeriodType, KpiMetrics } from "@/lib/types";
-import { KPI_LABELS } from "@/lib/types";
+import type { DashboardResponse, PeriodType, KpiTier } from "@/lib/types";
+import { KPI_TIER_LABELS } from "@/lib/types";
 import LiveIndicator from "./LiveIndicator";
 import PeriodToggle from "./PeriodToggle";
 import TopThreePodium from "./TopThreePodium";
-import LeaderboardRow from "./LeaderboardRow";
+import GoalTracker from "./GoalTracker";
+import ProcessTable from "./ProcessTable";
+import PerformanceTable from "./PerformanceTable";
+import ProfitTable from "./ProfitTable";
 import KpiCard from "./KpiCard";
 
 function getWeekStart(date: Date): string {
@@ -18,83 +21,65 @@ function getWeekStart(date: Date): string {
 }
 
 function getMonthStart(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  return `${y}-${m}-01`;
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-01`;
 }
 
-function navigatePeriod(
-  periodType: PeriodType,
-  currentStart: string,
-  direction: "prev" | "next"
-): string {
-  const d = new Date(currentStart + "T00:00:00Z");
-  if (periodType === "weekly") {
-    d.setUTCDate(d.getUTCDate() + (direction === "next" ? 7 : -7));
-  } else {
-    d.setUTCMonth(d.getUTCMonth() + (direction === "next" ? 1 : -1));
-  }
+function getQuarterStart(date: Date): string {
+  const q = Math.floor(date.getMonth() / 3);
+  return `${date.getFullYear()}-${String(q * 3 + 1).padStart(2, "0")}-01`;
+}
+
+function navigatePeriod(periodType: PeriodType, current: string, dir: "prev" | "next"): string {
+  const d = new Date(current + "T00:00:00Z");
+  if (periodType === "weekly") d.setUTCDate(d.getUTCDate() + (dir === "next" ? 7 : -7));
+  else if (periodType === "monthly") d.setUTCMonth(d.getUTCMonth() + (dir === "next" ? 1 : -1));
+  else d.setUTCMonth(d.getUTCMonth() + (dir === "next" ? 3 : -3));
   return d.toISOString().split("T")[0];
 }
+
+const TIER_COLORS: Record<KpiTier, string> = {
+  process: "from-blue-600 to-blue-700",
+  performance: "from-purple-600 to-purple-700",
+  profit: "from-emerald-600 to-emerald-700",
+};
 
 export default function Leaderboard() {
   const [periodType, setPeriodType] = useState<PeriodType>("weekly");
   const [periodStart, setPeriodStart] = useState(() => getWeekStart(new Date()));
-  const [data, setData] = useState<LeaderboardResponse | null>(null);
+  const [activeTier, setActiveTier] = useState<KpiTier>("performance");
+  const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [connected, setConnected] = useState(false);
-  const eventSourceRef = useRef<EventSource | null>(null);
+  const esRef = useRef<EventSource | null>(null);
 
   const fetchData = useCallback(async () => {
     try {
-      const res = await fetch(
-        `/api/kpis?period=${periodType}&date=${periodStart}`
-      );
-      if (res.ok) {
-        const json: LeaderboardResponse = await res.json();
-        setData(json);
-      }
+      const res = await fetch(`/api/kpis?period=${periodType}&date=${periodStart}`);
+      if (res.ok) setData(await res.json());
     } catch (err) {
-      console.error("Failed to fetch leaderboard:", err);
+      console.error("Failed to fetch:", err);
     } finally {
       setLoading(false);
     }
   }, [periodType, periodStart]);
 
-  // Fetch data on period change
-  useEffect(() => {
-    setLoading(true);
-    fetchData();
-  }, [fetchData]);
+  useEffect(() => { setLoading(true); fetchData(); }, [fetchData]);
 
-  // SSE connection
   useEffect(() => {
     const es = new EventSource("/api/events");
-    eventSourceRef.current = es;
-
+    esRef.current = es;
     es.onopen = () => setConnected(true);
     es.onerror = () => setConnected(false);
     es.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === "leaderboard-update") {
-          fetchData();
-        }
-        if (msg.type === "connected") {
-          setConnected(true);
-        }
-      } catch {
-        // ignore parse errors
-      }
+        if (msg.type === "leaderboard-update") fetchData();
+        if (msg.type === "connected") setConnected(true);
+      } catch {}
     };
-
-    return () => {
-      es.close();
-      eventSourceRef.current = null;
-    };
+    return () => { es.close(); };
   }, [fetchData]);
 
-  // Fallback polling every 30s
   useEffect(() => {
     const interval = setInterval(fetchData, 30000);
     return () => clearInterval(interval);
@@ -103,110 +88,130 @@ export default function Leaderboard() {
   const handleChangePeriod = (type: PeriodType) => {
     setPeriodType(type);
     const now = new Date();
-    setPeriodStart(type === "weekly" ? getWeekStart(now) : getMonthStart(now));
+    setPeriodStart(
+      type === "weekly" ? getWeekStart(now) :
+      type === "monthly" ? getMonthStart(now) :
+      getQuarterStart(now)
+    );
   };
 
-  const handleNavigate = (direction: "prev" | "next") => {
-    setPeriodStart((prev) => navigatePeriod(periodType, prev, direction));
+  const handleNavigate = (dir: "prev" | "next") => {
+    setPeriodStart((prev) => navigatePeriod(periodType, prev, dir));
   };
 
-  // Calculate max metrics for progress bars
-  const maxMetrics: KpiMetrics = data
-    ? data.leaderboard.reduce(
-        (acc, e) => ({
-          calls_made: Math.max(acc.calls_made, e.metrics.calls_made),
-          appointments_set: Math.max(acc.appointments_set, e.metrics.appointments_set),
-          deals_closed: Math.max(acc.deals_closed, e.metrics.deals_closed),
-          revenue: Math.max(acc.revenue, e.metrics.revenue),
-          follow_ups: Math.max(acc.follow_ups, e.metrics.follow_ups),
-          proposals_sent: Math.max(acc.proposals_sent, e.metrics.proposals_sent),
-        }),
-        { calls_made: 0, appointments_set: 0, deals_closed: 0, revenue: 0, follow_ups: 0, proposals_sent: 0 }
-      )
-    : { calls_made: 0, appointments_set: 0, deals_closed: 0, revenue: 0, follow_ups: 0, proposals_sent: 0 };
+  // Get podium entries based on active tier
+  const getPodiumEntries = () => {
+    if (!data) return [];
+    const list =
+      activeTier === "process" ? data.process :
+      activeTier === "performance" ? data.performance :
+      data.profit;
+    return list.slice(0, 3).map((e) => ({
+      rank: e.rank,
+      name: e.rep.name,
+      avatar_url: e.rep.avatar_url,
+      total_score: e.total_score,
+      change: e.change,
+    }));
+  };
 
-  const kpiKeys = Object.keys(KPI_LABELS) as Array<keyof KpiMetrics>;
+  const tierInfo = KPI_TIER_LABELS[activeTier];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-8">
+    <div className="max-w-[1400px] mx-auto px-4 py-8">
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-8">
         <div>
-          <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">
-            Sales Leaderboard
+          <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-400 via-purple-400 to-emerald-400 bg-clip-text text-transparent">
+            Sales KPI Leaderboard
           </h1>
           <p className="text-gray-400 text-sm mt-1">
-            Track performance and compete
+            Track performance across all three levels of KPIs
           </p>
         </div>
-        <LiveIndicator connected={connected} />
+        <div className="flex items-center gap-4">
+          <LiveIndicator connected={connected} />
+          <a href="/admin" className="text-xs text-gray-500 hover:text-gray-300 transition-colors">
+            Admin
+          </a>
+        </div>
       </div>
 
-      {/* Period toggle */}
-      <div className="mb-8">
+      {/* Period Toggle */}
+      <div className="mb-6">
         <PeriodToggle
           periodType={periodType}
-          periodStart={periodStart}
           periodLabel={data?.period.label ?? "Loading..."}
           onChangePeriod={handleChangePeriod}
           onNavigate={handleNavigate}
         />
       </div>
 
-      {/* Team totals */}
+      {/* Goal Tracker */}
+      {data && <GoalTracker goals={data.goals} totals={data.teamTotals} periodType={periodType} />}
+
+      {/* Team Summary Cards */}
       {data && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-8">
-          {kpiKeys.map((key) => (
-            <KpiCard
-              key={key}
-              label={KPI_LABELS[key]}
-              value={data.totals[key]}
-              isCurrency={key === "revenue"}
-            />
-          ))}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 mb-8">
+          <KpiCard label="Dials" value={data.teamTotals.calls_made} small />
+          <KpiCard label="Contacts" value={data.teamTotals.contacts_made} small />
+          <KpiCard label="SMS Sent" value={data.teamTotals.sms_sent} small />
+          <KpiCard label="Follow-Ups" value={data.teamTotals.follow_ups_set} small />
+          <KpiCard label="Qual. Calls" value={data.teamTotals.qualification_calls} small />
+          <KpiCard label="Offers" value={data.teamTotals.offers_made} small />
+          <KpiCard label="Contracts" value={data.teamTotals.contracts_signed} small />
+          <KpiCard label="Rev. Closed" value={data.teamTotals.revenue_closed} isCurrency small />
         </div>
       )}
+
+      {/* KPI Tier Tabs */}
+      <div className="flex gap-2 mb-6">
+        {(["process", "performance", "profit"] as KpiTier[]).map((tier) => (
+          <button
+            key={tier}
+            onClick={() => setActiveTier(tier)}
+            className={`flex-1 py-3 px-4 rounded-xl text-sm font-medium transition-all ${
+              activeTier === tier
+                ? `bg-gradient-to-r ${TIER_COLORS[tier]} text-white shadow-lg`
+                : "bg-gray-800/50 text-gray-400 hover:text-white hover:bg-gray-800"
+            }`}
+          >
+            <div className="font-bold text-xs uppercase tracking-wider">
+              {tier === "process" ? "#1 Process" : tier === "performance" ? "#2 Performance" : "#3 Profit"}
+            </div>
+            <div className="text-[10px] mt-0.5 opacity-75">
+              {tier === "process" ? "Daily Activity" : tier === "performance" ? "Weekly Results" : "The Promised Land"}
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {/* Tier Description */}
+      <div className="mb-4">
+        <h2 className="text-xl font-bold text-white">{tierInfo.title}</h2>
+        <p className="text-sm text-gray-500">{tierInfo.subtitle}</p>
+      </div>
 
       {loading && !data ? (
         <div className="flex items-center justify-center py-20">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500" />
         </div>
-      ) : data && data.leaderboard.length > 0 ? (
+      ) : data ? (
         <>
           {/* Podium */}
-          <TopThreePodium entries={data.leaderboard.slice(0, 3)} />
+          <TopThreePodium
+            entries={getPodiumEntries()}
+            scoreLabel={activeTier === "profit" ? "profit pts" : "pts"}
+          />
 
-          {/* Column headers */}
-          <div className="flex items-center gap-4 px-4 py-2 text-xs text-gray-500 uppercase tracking-wider">
-            <div className="w-20">Rank</div>
-            <div className="w-48">Rep</div>
-            <div className="flex-1 grid grid-cols-6 gap-3">
-              {kpiKeys.map((key) => (
-                <div key={key}>{KPI_LABELS[key]}</div>
-              ))}
-            </div>
-            <div className="w-24 text-right">Score</div>
-          </div>
-
-          {/* Rows */}
-          <div className="flex flex-col gap-2">
-            {data.leaderboard.map((entry) => (
-              <LeaderboardRow
-                key={entry.rep.id}
-                entry={entry}
-                maxMetrics={maxMetrics}
-              />
-            ))}
+          {/* Table based on active tier */}
+          <div className="bg-gray-900/30 border border-gray-800/50 rounded-xl overflow-hidden">
+            {activeTier === "process" && <ProcessTable entries={data.process} />}
+            {activeTier === "performance" && <PerformanceTable entries={data.performance} />}
+            {activeTier === "profit" && <ProfitTable entries={data.profit} />}
           </div>
         </>
-      ) : (
-        <div className="text-center py-20">
-          <div className="text-gray-500 text-lg mb-2">No data yet</div>
-          <p className="text-gray-600 text-sm">
-            KPI submissions will appear here once your sales reps start filling out the GoHighLevel form.
-          </p>
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }

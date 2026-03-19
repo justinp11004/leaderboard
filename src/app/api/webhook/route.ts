@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { parseGHLWebhook } from "@/lib/webhook-parser";
-import { upsertRep, insertSubmission, recalculateAllPeriods } from "@/lib/queries";
+import { upsertRep, insertDailyKpi, recalculateAllPeriods } from "@/lib/queries";
 import { sseEmitter } from "@/lib/sse";
 
 export async function POST(request: NextRequest) {
@@ -30,13 +30,14 @@ export async function POST(request: NextRequest) {
       ghl_contact_id: parsed.contactId,
       name: parsed.name,
       email: parsed.email,
+      role: parsed.role,
     });
 
-    // Insert submission
-    insertSubmission(rep.id, parsed.metrics, parsed.timestamp, parsed.rawPayload);
+    // Insert daily KPI submission
+    insertDailyKpi(rep.id, parsed.kpiData, parsed.rawPayload);
 
-    // Recalculate weekly and monthly summaries
-    recalculateAllPeriods(rep.id, parsed.timestamp);
+    // Recalculate weekly, monthly, and quarterly summaries
+    recalculateAllPeriods(rep.id, parsed.kpiData.date);
 
     // Notify connected clients
     sseEmitter.broadcast({
@@ -48,9 +49,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true, repId: rep.id });
   } catch (err) {
     console.error("Webhook processing error:", err);
-    return NextResponse.json(
-      { error: "Processing failed" },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "Processing failed" }, { status: 500 });
   }
 }

@@ -1,48 +1,67 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getLeaderboard, getTeamTotals } from "@/lib/queries";
+import {
+  getProcessLeaderboard,
+  getPerformanceLeaderboard,
+  getProfitLeaderboard,
+  getTeamTotals,
+  getQuarterlyGoal,
+} from "@/lib/queries";
 import {
   getWeekStart,
   getWeekEnd,
   getMonthStart,
   getMonthEnd,
+  getQuarterStart,
+  getQuarterEnd,
+  getQuarterLabel,
   formatPeriodLabel,
 } from "@/lib/kpi-calculator";
-import type { PeriodType, LeaderboardResponse } from "@/lib/types";
+import type { PeriodType, DashboardResponse } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
-  const periodType: PeriodType =
-    params.get("period") === "monthly" ? "monthly" : "weekly";
-
+  const periodType = (params.get("period") ?? "weekly") as PeriodType;
   const dateParam = params.get("date");
   const date = dateParam ? new Date(dateParam + "T00:00:00Z") : new Date();
 
   let periodStart: string;
   let periodEnd: string;
 
-  if (periodType === "weekly") {
-    periodStart = getWeekStart(date);
-    periodEnd = getWeekEnd(periodStart);
-  } else {
+  if (periodType === "quarterly") {
+    periodStart = getQuarterStart(date);
+    periodEnd = getQuarterEnd(periodStart);
+  } else if (periodType === "monthly") {
     periodStart = getMonthStart(date);
     periodEnd = getMonthEnd(periodStart);
+  } else {
+    periodStart = getWeekStart(date);
+    periodEnd = getWeekEnd(periodStart);
   }
 
-  const leaderboard = getLeaderboard(periodType, periodStart, periodEnd);
-  const totals = getTeamTotals(periodType, periodStart);
+  const quarter = getQuarterLabel(date);
+  const goals = getQuarterlyGoal(quarter);
   const label = formatPeriodLabel(periodType, periodStart);
 
-  const response: LeaderboardResponse = {
+  const process = getProcessLeaderboard(periodType, periodStart);
+  const performance = getPerformanceLeaderboard(periodType, periodStart, goals);
+  const profit = getProfitLeaderboard(periodType, periodStart, periodEnd, goals);
+  const teamTotals = getTeamTotals(periodType, periodStart);
+
+  const response: DashboardResponse = {
     period: {
       type: periodType,
       start: periodStart,
       end: periodEnd,
       label,
+      quarter,
     },
-    leaderboard,
-    totals,
+    process,
+    performance,
+    profit,
+    goals,
+    teamTotals,
   };
 
   return NextResponse.json(response);
